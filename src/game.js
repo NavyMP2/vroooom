@@ -10,7 +10,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 const LANES = 4, LANE_W = 3.6, ROAD_HALF = LANES * LANE_W / 2; // 7.2
 const X_LIMIT = ROAD_HALF - 1.1;
 const FAR = 260, HORIZON = 0xcf8658;
-const BASE_SPEED = 24, RAMP = 3, ACCEL = 25; // vitesse = BASE + RAMP*√distance, sans plafond ; le joueur ne la contrôle pas
+const BASE_SPEED = 24, MAX_SPEED = 250 / 3.6, RAMP = 3, ACCEL = 25; // vitesse = BASE + RAMP*√distance, plafonnée à 250 km/h ; le joueur ne la contrôle pas
 
 // ---- DOM ----
 const $ = (id) => document.getElementById(id);
@@ -140,7 +140,7 @@ const geos = {
   barrier: [barrierGeo()],
   cones: [coneGeo()],
 };
-const POOL_N = { car: 28, truck: 7, barrier: 9, cones: 8 };
+const POOL_N = { car: 44, truck: 10, barrier: 12, cones: 12 };
 const objs = [];
 for (const kind in POOL_N) for (let i = 0; i < POOL_N[kind]; i++) {
   const m = new Mesh(geos[kind][i % geos[kind].length], vehMat);
@@ -292,43 +292,87 @@ addEventListener('blur', () => { keys.ArrowLeft = keys.ArrowRight = 0; });
 let px = 0, pz = 0, vx = 0, speed = BASE_SPEED, t = 0, dist = 0, bonus = 0, combo = 0, comboT = 0;
 let cam = { y: 1.15, vy: 0, vz: 0, pitch: 0, roll: 0, spin: 0 }, shake = 0, crashT = 0;
 const score = () => Math.floor(dist + bonus);
-const kSpeed = () => 1 - Math.exp(-Math.max(0, speed - BASE_SPEED) / 80); // 0 → 1, sans plafond de vitesse
+const kSpeed = () => Math.max(0, Math.min(1, (speed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED)));
 
-// ---- trafic par rangées : il existe TOUJOURS un passage ----
-// Chaque rangée laisse 1 (ou 2) voie(s) libre(s). Depuis toute voie libre de la rangée précédente,
-// une voie libre de la suivante est à ≤ 1 voie de distance, et l'écart entre rangées laisse le temps de la rejoindre.
-let spawnD = 230, last = null, nextRow = null; // last : dernière rangée posée {z, v, F}
+// ---- trafic aléatoire dense, avec passage garanti ----
+// Un obstacle n'est posé que s'il reste un chemin faisable depuis la voie du joueur :
+// on projette l'instant d'arrivée de chaque obstacle (vitesse constante) et on cherche, par programmation dynamique,
+// une suite de voies libres où chaque changement de voie dure 0,5 s.
+let spawnD = 230;
 const laneX = (l) => (l - (LANES - 1) / 2) * LANE_W;
-const gapMin = (sf) => Math.max(28, 0.85 * sf + 14);
-function planRow() {
-  const sc = score(), isStatic = sc > 25 && Math.random() < 0.28;
-  const nFree = sc < 60 && Math.random() < 0.5 ? 2 : 1;
-  let F = null;
-  for (let tries = 0; tries < 12 && !F; tries++) {
-    const c = new Set(); while (c.size < nFree) c.add((Math.random() * LANES) | 0);
-    const f = [...c]; if (!last || last.F.every((l) => f.some((q) => Math.abs(q - l) <= 1))) F = f;
+const laneOf = (x) => Math.round(x / LANE_W + (LANES - 1) / 2);
+const DT = 0.1, SHIFT = 5, TMAX = 40; // pas de temps, durée d'un changement de voie (en pas), horizon
+
+// trajectoire prévue du joueur : P[i] = distance parcourue après i*DT secondes (la vitesse monte, plafonnée)
+let Pcache = new Float32Array(TMAX / DT + 1);
+function predict() {
+  let sp = speed, d = dist; Pcache[0] = 0;
+  for (let i = 0; i < Pcache.length - 1; i++) {
+    const tg = Math.min(MAX_SPEED, BASE_SPEED + RAMP * Math.sqrt(d));
+    sp += Math.sign(tg - sp) * Math.min(Math.abs(tg - sp), ACCEL * DT);
+    Pcache[i + 1] = Pcache[i] + sp * DT; d += sp * DT * 0.1;
   }
-  return { isStatic, v: isStatic ? 0 : 10 + Math.random() * 6, F: F || last.F };
 }
-// distance mini avec la rangée précédente, en tenant compte de leurs vitesses différentes
-const needGap = (row) => gapMin(speed + 12) + (last ? Math.max(0, last.v - row.v) * spawnD / Math.max(8, speed - row.v) : 0);
-const takeObj = (kind) => objs.find((q) => !q.userData.live && q.userData.kind === kind);
-function genRow(zn) {
-  const row = nextRow, sc = score();
-  for (let l = 0; l < LANES; l++) {
-    if (row.F.includes(l)) continue;
-    const kind = row.isStatic ? (Math.random() < 0.5 ? 'barrier' : 'cones') : (sc > 8 && Math.random() < 0.2 ? 'truck' : 'car');
-    const o = takeObj(kind) || takeObj('car'); if (!o) continue; // pool vide : moins d'obstacles, jamais plus
-    const d = o.userData;
-    o.position.set(laneX(l), 0, zn); o.visible = true; d.live = true; d.passed = false; d.v = row.v;
+// intervalle de temps pendant lequel l'objet occupe sa voie face au joueur (zone de collision), ou null
+function span(o, pad) {
+  const d = o.userData, D = pz - o.position.z, a = D - (d.hz + 2), b = D + d.hz + 1.5, P = Pcache, n = P.length;
+  if (b <= 0) return null; // déjà derrière
+  const first = (x) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (P[m] - d.v * m * DT >= x) hi = m; else lo = m + 1; } return lo; };
+  const i0 = first(a), i1 = first(b);
+  if (i0 >= n) return null; // hors horizon
+  return [i0 * DT - pad, Math.min(i1, n - 1) * DT + pad];
+}
+function pathExists(extra) {
+  const N = Pcache.length, occ = new Uint8Array(N * LANES);
+  for (const o of extra ? [...objs, extra] : objs) {
+    if (!o.userData.live && o !== extra) continue;
+    const sp = span(o, 0.2); if (!sp) continue;
+    const l = laneOf(o.position.x);
+    for (let i = Math.max(0, Math.floor(sp[0] / DT)); i <= Math.min(N - 1, Math.ceil(sp[1] / DT)); i++) occ[i * LANES + l] = 1;
   }
-  last = { z: zn, v: row.v, F: row.F }; nextRow = planRow();
+  const reach = new Uint8Array(N * LANES);
+  for (let l = 0; l < LANES; l++) if (Math.abs(laneX(l) - px) < 2.4 && !occ[l]) reach[l] = 1;
+  if (!reach.some((v) => v)) return null; // déjà coincé : on ne juge pas
+  for (let i = 0; i < N - 1; i++) for (let l = 0; l < LANES; l++) {
+    if (!reach[i * LANES + l]) continue;
+    if (!occ[(i + 1) * LANES + l]) reach[(i + 1) * LANES + l] = 1;
+    for (const dl of [-1, 1]) {
+      const m = l + dl; if (m < 0 || m >= LANES) continue;
+      let ok = i + SHIFT < N;
+      for (let k = 1; ok && k <= SHIFT; k++) ok = !occ[(i + k) * LANES + l] && !occ[(i + k) * LANES + m];
+      if (ok) reach[(i + SHIFT) * LANES + m] = 1;
+    }
+  }
+  for (let l = 0; l < LANES; l++) if (reach[(N - 1) * LANES + l]) return true;
+  return false;
+}
+// deux objets de la même voie ne doivent jamais se rattraper
+function crossing(c, b) {
+  const dc = c.userData, db = b.userData; if (Math.abs(c.position.x - b.position.x) > 1) return false;
+  const m = dc.hz + db.hz + 3, d0 = b.position.z - c.position.z, dT = d0 - (db.v - dc.v) * TMAX;
+  return d0 * dT <= 0 || Math.min(Math.abs(d0), Math.abs(dT)) < m;
+}
+function pickKind() {
+  const sc = score(), r = Math.random();
+  const pb = sc > 25 ? Math.min(0.16, 0.06 + sc / 4000) : 0, pc = sc > 10 ? 0.12 : 0, pt = sc > 8 ? 0.14 : 0;
+  return r < pb ? 'barrier' : r < pb + pc ? 'cones' : r < pb + pc + pt ? 'truck' : 'car';
+}
+function spawn(zMin, zMax) {
+  const kind = pickKind(), o = objs.find((q) => !q.userData.live && q.userData.kind === kind), d = o && o.userData;
+  if (!o) return false;
+  for (let tries = 0; tries < 5; tries++) {
+    d.v = kind === 'car' ? 10 + Math.random() * 10 : kind === 'truck' ? 7 + Math.random() * 4 : 0; // barrières et cônes : immobiles
+    o.position.set(laneX((Math.random() * LANES) | 0), 0, pz - zMin - Math.random() * (zMax - zMin));
+    if (objs.some((q) => q.userData.live && crossing(o, q))) continue;
+    if (pathExists(o) === false) continue;
+    o.visible = true; d.live = true; d.passed = false; return true;
+  }
+  return false;
 }
 function resetObjs() {
   for (const o of objs) { o.userData.live = false; o.visible = false; }
-  last = null; nextRow = planRow();
-  let z = pz - 70;
-  while (z > pz - spawnD) { genRow(z); z -= needGap(nextRow); }
+  predict();
+  for (let i = 0; i < 30; i++) spawn(50, spawnD - 20);
 }
 resetObjs();
 
@@ -373,7 +417,6 @@ function pop(text) {
 function stepWorld(dt, collide) {
   for (const b of bld) for (let i = 0; i < BN; i++) if (b.z[i] > pz + 40) { b.z[i] = pz - spawnD - Math.random() * 60; placeBuilding(b, i); }
   for (let i = 0; i < LAMPS; i++) if (lampZ[i] > pz + 25) { lampZ[i] -= LAMPS / 2 * LAMP_GAP; setLamp(i); }
-  if (last) last.z -= last.v * dt;
   for (const o of objs) {
     const d = o.userData; if (!d.live) continue;
     o.position.z -= d.v * dt;
@@ -409,8 +452,8 @@ function syncGlow() { // feux arrière + reflets
 function update(dt) {
   t += dt;
   // vitesse imposée par le score, qui monte tout seul
-  const target = BASE_SPEED + RAMP * Math.sqrt(dist);
-  speed += Math.min(target - speed, ACCEL * dt);
+  const target = Math.min(MAX_SPEED, BASE_SPEED + RAMP * Math.sqrt(dist));
+  speed += Math.sign(target - speed) * Math.min(Math.abs(target - speed), ACCEL * dt);
   spawnD = Math.max(230, speed * 3.2); // on voit toujours ~3 s devant
 
   const steer = keys.ArrowRight - keys.ArrowLeft;
@@ -424,8 +467,11 @@ function update(dt) {
 
   if ((comboT -= dt) <= 0) combo = 0;
 
-  // nouvelle rangée dès que l'écart de sécurité avec la précédente est atteint
-  for (let n = 0; n < 3 && (!last || last.z - (pz - spawnD) >= needGap(nextRow)); n++) genRow(pz - spawnD);
+  // trafic de plus en plus dense avec le score
+  predict();
+  const maxActive = Math.min(objs.length, 34 + Math.floor(score() / 8));
+  let active = 0; for (const o of objs) if (o.userData.live) active++;
+  for (let n = 0; n < 3 && active < maxActive; n++) if (spawn(spawnD - 90, spawnD - 10)) active++;
 
   // sous-pas : jamais plus de 2,5 m par pas, pour ne pas traverser un obstacle à haute vitesse
   const steps = Math.max(1, Math.ceil(speed * dt / 2.5)), h = dt / steps;
@@ -465,7 +511,7 @@ function frame() {
     shake = Math.max(0, shake - dt * 2.5);
   }
   const k = kSpeed();
-  const fov = 68 + k * 30; if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  const fov = 68 + k * 12; if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
   // lignes de vitesse
   lineMat.opacity = 0.08 + 0.4 * k;
