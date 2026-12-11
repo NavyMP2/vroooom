@@ -1,0 +1,11 @@
+{
+  "name": "vroooom",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/game.js --bundle --minify --format=iife --target=es2020 --outfile=game.js",
+    "dev": "esbuild src/game.js --bundle --format=iife --outfile=game.js --watch --servedir=."
+  },
+  "dependencies": { "three": "^0.187.0" },
+  "devDependencies": { "esbuild": "^0.25.0" }
+}
