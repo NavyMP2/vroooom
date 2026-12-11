@@ -4,6 +4,7 @@ import {
   InstancedMesh, Matrix4, BufferAttribute, BufferGeometry, LineSegments, LineBasicMaterial, AdditiveBlending,
   DoubleSide,
 } from 'three';
+import { initOnline, afterGame, isModalOpen } from './online.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // ---- constantes ----
@@ -280,6 +281,7 @@ const now = () => performance.now();
 const keys = { ArrowLeft: 0, ArrowRight: 0 };
 let state = 'ready', overAt = 0;
 addEventListener('keydown', (e) => {
+  if (isModalOpen() || e.target.tagName === 'INPUT') return; // on tape dans un formulaire
   if (e.key.startsWith('Arrow')) e.preventDefault();
   if (!(e.key in keys)) return;
   keys[e.key] = 1; audioStart();
@@ -352,6 +354,14 @@ function crossing(c, b) {
   const m = dc.hz + db.hz + 3, d0 = b.position.z - c.position.z, dT = d0 - (db.v - dc.v) * TMAX;
   return d0 * dT <= 0 || Math.min(Math.abs(d0), Math.abs(dT)) < m;
 }
+// favorise la voie la plus vide au loin : le trou se déplace sans cesse, plus de longue ligne droite
+function pickLane(tries) {
+  if (tries > 3) return (Math.random() * LANES) | 0;
+  const far = new Array(LANES).fill(0);
+  for (const q of objs) if (q.userData.live) { const l = laneOf(q.position.x); far[l] = Math.max(far[l], pz - q.position.z); }
+  const m = Math.min(...far), c = far.map((f, l) => (f <= m + 15 ? l : -1)).filter((l) => l >= 0);
+  return Math.random() < 0.95 ? c[(Math.random() * c.length) | 0] : (Math.random() * LANES) | 0;
+}
 function pickKind() {
   const sc = score(), r = Math.random();
   const pb = sc > 25 ? Math.min(0.16, 0.06 + sc / 4000) : 0, pc = sc > 10 ? 0.12 : 0, pt = sc > 8 ? 0.14 : 0;
@@ -362,7 +372,7 @@ function spawn(zMin, zMax) {
   if (!o) return false;
   for (let tries = 0; tries < 5; tries++) {
     d.v = kind === 'car' ? 10 + Math.random() * 10 : kind === 'truck' ? 7 + Math.random() * 4 : 0; // barrières et cônes : immobiles
-    o.position.set(laneX((Math.random() * LANES) | 0), 0, pz - zMin - Math.random() * (zMax - zMin));
+    o.position.set(laneX(pickLane(tries)), 0, pz - zMin - Math.random() * (zMax - zMin));
     if (objs.some((q) => q.userData.live && crossing(o, q))) continue;
     if (pathExists(o) === false) continue;
     o.visible = true; d.live = true; d.passed = false; return true;
@@ -404,8 +414,8 @@ function gameOver() {
   const s = score();
   if (s > best) { best = s; localStorage.setItem('best', best); }
   elBest.textContent = 'Meilleur : ' + best;
-  elMsg.innerHTML = `<h1>CRASH</h1><p>Score : ${s}</p><p>Meilleur : ${best}</p><p>Appuie sur ← ou → pour rejouer</p>`;
-  elMsg.classList.remove('hide');
+  $('mt').innerHTML = `<h1>CRASH</h1><p>Score : ${s}</p><p>Meilleur : ${best}</p><p>Appuie sur ← ou → pour rejouer</p>`;
+  elMsg.classList.remove('hide'); afterGame(s);
 }
 let popTimer = 0;
 function pop(text) {
@@ -537,4 +547,5 @@ function frame() {
   syncGlow();
   renderer.render(scene, camera);
 }
+initOnline();
 frame();
