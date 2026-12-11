@@ -17,18 +17,19 @@
   #msg h1{font-size:64px;margin:0 0 10px;color:#ffd400;letter-spacing:4px}
   #msg p{font-size:22px;margin:4px}
   #msg.hide{display:none}
-  #crack{position:absolute;inset:0;width:100%;height:100%}
+  #crack,#rain{position:absolute;inset:0;width:100%;height:100%}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="hud">
+  <canvas id="rain"></canvas>
   <canvas id="crack"></canvas>
   <div id="score">0</div>
   <div id="best"></div>
   <div id="speed"></div>
   <div id="pop"></div>
-  <div id="msg"><h1>VROOOOM</h1><p>↑ accélérer · ↓ freiner · ← → diriger</p><p>Appuie sur ↑ pour démarrer</p></div>
+  <div id="msg"><h1>VROOOOM</h1><p>← → pour diriger. Évite tout.</p><p>Appuie sur ← ou → pour démarrer</p></div>
 </div>
 <script src="game.js"></script>
 </body>
