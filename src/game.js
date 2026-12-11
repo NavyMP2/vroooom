@@ -1,5 +1,5 @@
 import {
-  WebGLRenderer, Scene, PerspectiveCamera, Fog, Group, Mesh, BoxGeometry, PlaneGeometry, TorusGeometry,
+  ConeGeometry, WebGLRenderer, Scene, PerspectiveCamera, Fog, Group, Mesh, BoxGeometry, PlaneGeometry, TorusGeometry,
   SphereGeometry, CircleGeometry, MeshBasicMaterial, CanvasTexture, RepeatWrapping, SRGBColorSpace, Color,
   InstancedMesh, Matrix4, BufferAttribute, BufferGeometry, LineSegments, LineBasicMaterial, AdditiveBlending,
   DoubleSide,
@@ -23,7 +23,7 @@ elBest.textContent = 'Meilleur : ' + best;
 const renderer = new WebGLRenderer({ canvas: $('c'), antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 const scene = new Scene();
-scene.fog = new Fog(HORIZON, 30, FAR);
+scene.fog = new Fog(HORIZON, 18, 215);
 const camera = new PerspectiveCamera(70, 1, 0.1, FAR + 40);
 scene.add(camera);
 
@@ -115,10 +115,22 @@ function barrierGeo() {
   return mergeGeometries(parts);
 }
 
+function coneGeo() {
+  const parts = [box(3, 0.08, 1, 0, 0.04, 0, 0x2a2226)];
+  for (let i = -1; i <= 1; i++) {
+    const g = new ConeGeometry(0.28, 0.85, 6); g.translate(i * 1.0, 0.5, 0);
+    const c = new Color(0xf26a1b), n = g.attributes.position.count, a = new Float32Array(n * 3);
+    for (let j = 0; j < n; j++) { a[j * 3] = c.r; a[j * 3 + 1] = c.g; a[j * 3 + 2] = c.b; }
+    g.setAttribute('color', new BufferAttribute(a, 3)); parts.push(g, box(0.4, 0.14, 0.4, i * 1.0, 0.5, 0, 0xf3ede0));
+  }
+  return mergeGeometries(parts);
+}
+
 const KINDS = {
   car: { hx: 0.9, hz: 2.1, glow: [[-0.62, 0.78, 2.2], [0.62, 0.78, 2.2]], gs: 1.4, gc: 0xff2a18 },
   truck: { hx: 1.3, hz: 4.5, glow: [[-0.9, 1.0, 4.6], [0.9, 1.0, 4.6]], gs: 1.7, gc: 0xff2a18 },
   barrier: { hx: 1.5, hz: 0.55, glow: [[0, 1.4, 0.7]], gs: 1.6, gc: 0xff9a20 },
+  cones: { hx: 1.5, hz: 0.6, glow: [[0, 1.0, 0.6]], gs: 1.0, gc: 0xff9a20 },
 };
 const COLORS = [0xb8b2a6, 0x2d4a63, 0x8b2f2f, 0xd8c35a, 0x3f5b45, 0xe9e4da, 0x5a4a6a, 0x9c5a2a];
 const vehMat = mat(0xffffff, { vertexColors: true });
@@ -126,8 +138,9 @@ const geos = {
   car: COLORS.map((c, i) => carGeo(c, i % 3 === 0)),
   truck: [0x8b2f2f, 0x2d4a63, 0x3f5b45].map(truckGeo),
   barrier: [barrierGeo()],
+  cones: [coneGeo()],
 };
-const POOL_N = { car: 20, truck: 5, barrier: 7 };
+const POOL_N = { car: 28, truck: 7, barrier: 9, cones: 8 };
 const objs = [];
 for (const kind in POOL_N) for (let i = 0; i < POOL_N[kind]; i++) {
   const m = new Mesh(geos[kind][i % geos[kind].length], vehMat);
@@ -146,8 +159,11 @@ const LAMPS = 20, LAMP_GAP = 40;
 const glow = new InstancedMesh(new PlaneGeometry(1, 1), glowMat, objs.length * 2 + LAMPS);
 glow.frustumCulled = false; scene.add(glow);
 for (let i = 0; i < glow.count; i++) glow.setMatrixAt(i, ZERO);
+const refl = new InstancedMesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), glowMat, objs.length * 2); // reflets sur route mouillée
+refl.frustumCulled = false; scene.add(refl);
+for (let i = 0; i < refl.count; i++) refl.setMatrixAt(i, ZERO);
 const tmpC = new Color();
-for (const o of objs) o.userData.glow.forEach((_, k) => glow.setColorAt(o.userData.slot + k, tmpC.set(o.userData.gc)));
+for (const o of objs) o.userData.glow.forEach((_, k) => { glow.setColorAt(o.userData.slot + k, tmpC.set(o.userData.gc)); refl.setColorAt(o.userData.slot + k, tmpC.multiplyScalar(0.45)); });
 
 // ---- lampadaires ----
 const lampGeo = mergeGeometries([
@@ -209,6 +225,13 @@ const resetLine = (i, far) => {
 };
 for (let i = 0; i < NL; i++) resetLine(i, true);
 
+// pluie : traits fins qui tombent devant le pare-brise
+const NR = 90, rainOff = new Float32Array(NR * 3), rainPos = new Float32Array(NR * 6);
+const rainGeo = new BufferGeometry().setAttribute('position', new BufferAttribute(rainPos, 3));
+const rainLines = new LineSegments(rainGeo, new LineBasicMaterial({ color: 0xd8e4ff, transparent: true, opacity: 0.3, fog: false, depthWrite: false }));
+rainLines.frustumCulled = false; scene.add(rainLines);
+for (let i = 0; i < NR; i++) { rainOff[i * 3] = (Math.random() - 0.5) * 18; rainOff[i * 3 + 1] = Math.random() * 7; rainOff[i * 3 + 2] = -1 - Math.random() * 35; }
+
 // soleil + halo, collés à la caméra
 const sun = new Mesh(new CircleGeometry(24, 28), mat(0xffd9a0, { fog: false }));
 const halo = new Mesh(new PlaneGeometry(190, 190), new MeshBasicMaterial({ map: glowTex, color: 0xff9a50, transparent: true, blending: AdditiveBlending, depthWrite: false, fog: false }));
@@ -226,7 +249,9 @@ const wheel = new Group(); wheel.position.set(-0.35, -0.5, -0.85); wheel.rotatio
 wheel.add(new Mesh(new TorusGeometry(0.2, 0.025, 6, 20), dark));
 const h1 = new Mesh(new SphereGeometry(0.04, 6, 4), skin), h2 = h1.clone();
 h1.position.set(-0.2, 0, 0); h2.position.set(0.2, 0, 0); wheel.add(h1, h2);
-cock.add(dash, pillarL, pillarR, roof, mirror, wheel);
+const wiper = new Group(); wiper.position.set(0.15, -0.68, -1.05);
+const blade = new Mesh(new BoxGeometry(1.05, 0.025, 0.02), dark); blade.position.x = 0.52; wiper.add(blade);
+cock.add(dash, pillarL, pillarR, roof, mirror, wheel, wiper);
 
 // ---- audio (généré par le code) ----
 let ac, osc, gain;
@@ -270,18 +295,18 @@ const score = () => Math.floor(dist + bonus);
 
 // pas de ligne de trafic infranchissable : au plus 2 voies bloquées dans une même fenêtre
 function canSpawn(x, z) {
-  const win = 16 + speed * 0.5; let n = 0;
+  const win = 12 + speed * 0.4; let n = 0;
   for (const o of objs) {
     const d = o.userData; if (!d.live || Math.abs(o.position.z - z) > win) continue;
     if (Math.abs(o.position.x - x) < 2) return false;
     n++;
   }
-  return n < 2;
+  return n < 3; // jamais plus de 3 voies sur 4 bloquées
 }
 function pickKind() {
   const s = score(), r = Math.random();
-  const pb = s > 40 ? Math.min(0.2, 0.07 + s / 3500) : 0, pt = s > 15 ? 0.14 : 0;
-  return r < pb ? 'barrier' : r < pb + pt ? 'truck' : 'car';
+  const pb = s > 25 ? Math.min(0.16, 0.06 + s / 4000) : 0, pc = s > 10 ? 0.12 : 0, pt = s > 8 ? 0.14 : 0;
+  return r < pb ? 'barrier' : r < pb + pc ? 'cones' : r < pb + pc + pt ? 'truck' : 'car';
 }
 function spawn(zMin, zMax) {
   const kind = pickKind(), o = objs.find((q) => !q.userData.live && q.userData.kind === kind);
@@ -291,14 +316,14 @@ function spawn(zMin, zMax) {
     if (!canSpawn(x, z)) continue;
     const d = o.userData;
     o.position.set(x, 0, z); o.visible = true; d.live = true; d.passed = false;
-    d.v = kind === 'car' ? 10 + Math.random() * 10 : kind === 'truck' ? 7 + Math.random() * 4 : 0;
+    d.v = kind === 'car' ? 10 + Math.random() * 10 : kind === 'truck' ? 7 + Math.random() * 4 : 0; // barrières et cônes : immobiles
     return true;
   }
   return false;
 }
 function resetObjs() {
   for (const o of objs) { o.userData.live = false; o.visible = false; }
-  for (let i = 0; i < 8; i++) spawn(60, FAR - 20);
+  for (let i = 0; i < 14; i++) spawn(50, FAR - 20);
 }
 resetObjs();
 
@@ -373,10 +398,13 @@ function stepWorld(dt, collide) {
     const d = o.userData;
     for (let k = 0; k < 2; k++) {
       const g = d.glow[k];
-      if (d.live && g) { place(glow, d.slot + k, o.position.x + g[0], g[1], o.position.z + g[2], d.gs, d.gs); } else glow.setMatrixAt(d.slot + k, ZERO);
+      if (d.live && g) {
+        place(glow, d.slot + k, o.position.x + g[0], g[1], o.position.z + g[2], d.gs, d.gs);
+        M.set(d.gs * 0.8, 0, 0, o.position.x + g[0], 0, 1, 0, 0.04, 0, 0, 7, o.position.z + g[2] + 3.5, 0, 0, 0, 1); refl.setMatrixAt(d.slot + k, M);
+      } else { glow.setMatrixAt(d.slot + k, ZERO); refl.setMatrixAt(d.slot + k, ZERO); }
     }
   }
-  glow.instanceMatrix.needsUpdate = true;
+  glow.instanceMatrix.needsUpdate = true; refl.instanceMatrix.needsUpdate = true;
 }
 
 function update(dt) {
@@ -391,15 +419,16 @@ function update(dt) {
   if (px > X_LIMIT) { px = X_LIMIT; vx = 0; shake = Math.max(shake, 0.2); }
   if (px < -X_LIMIT) { px = -X_LIMIT; vx = 0; shake = Math.max(shake, 0.2); }
   wheel.rotation.z = -vx * 0.09; cam.roll = -vx * 0.006;
+  const wp = (t % 4) / 1.3; wiper.rotation.z = wp < 1 ? 0.1 + Math.sin(wp * Math.PI) * 2.7 : 0.1; // essuie-glace
   cam.y = 1.15 + Math.sin(t * speed * 0.9) * 0.012 * (speed / MAX_SPEED);
 
   pz -= speed * dt; dist += speed * dt * 0.1;
   if ((comboT -= dt) <= 0) combo = 0;
 
   // trafic : de plus en plus dense avec le score
-  const maxActive = Math.min(objs.length, 9 + Math.floor(score() / 55));
+  const maxActive = Math.min(objs.length, 16 + Math.floor(score() / 30));
   let active = 0; for (const o of objs) if (o.userData.live) active++;
-  for (let n = 0; n < 2 && active < maxActive; n++) if (spawn(FAR - 80, FAR - 10)) active++;
+  for (let n = 0; n < 3 && active < maxActive; n++) if (spawn(FAR - 80, FAR - 10)) active++;
 
   stepWorld(dt, true);
   if (state !== 'play') return;
@@ -448,6 +477,12 @@ function frame() {
     linePos.set([x, y, z, x, y, z - len], i * 6);
   }
   lineGeo.attributes.position.needsUpdate = true;
+  for (let i = 0; i < NR; i++) {
+    if ((rainOff[i * 3 + 1] -= 22 * dt) < 0) rainOff[i * 3 + 1] = 7;
+    const x = px + rainOff[i * 3], y = rainOff[i * 3 + 1], z = pz + rainOff[i * 3 + 2];
+    rainPos.set([x, y, z, x, y + 0.7, z - speed * 0.02], i * 6);
+  }
+  rainGeo.attributes.position.needsUpdate = true;
 
   // le décor suit le joueur (route infinie)
   road.position.set(0, 0.01, pz - 150); roadTex.offset.y = (-(pz - 150) / PERIOD) % 1;
