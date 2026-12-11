@@ -10,7 +10,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 const LANES = 4, LANE_W = 3.6, ROAD_HALF = LANES * LANE_W / 2; // 7.2
 const X_LIMIT = ROAD_HALF - 1.1;
 const FAR = 260, HORIZON = 0xcf8658;
-const BASE_SPEED = 24, MAX_SPEED = 72, RAMP = 0.045; // vitesse = f(score), le joueur ne la contrôle pas
+const BASE_SPEED = 24, RAMP = 3, ACCEL = 25; // vitesse = BASE + RAMP*√distance, sans plafond ; le joueur ne la contrôle pas
 
 // ---- DOM ----
 const $ = (id) => document.getElementById(id);
@@ -24,7 +24,7 @@ const renderer = new WebGLRenderer({ canvas: $('c'), antialias: false, powerPref
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 const scene = new Scene();
 scene.fog = new Fog(HORIZON, 18, 215);
-const camera = new PerspectiveCamera(70, 1, 0.1, FAR + 40);
+const camera = new PerspectiveCamera(70, 1, 0.3, 1000);
 scene.add(camera);
 
 const tex = (w, h, draw, repeat = true) => {
@@ -61,10 +61,10 @@ const M = new Matrix4(), ZERO = new Matrix4().set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 const place = (im, i, x, y, z, sx = 1, sy = 1) => { M.set(sx, 0, 0, x, 0, sy, 0, y, 0, 0, 1, z, 0, 0, 0, 1); im.setMatrixAt(i, M); };
 
 // ---- sol, route, glissières ----
-const ground = new Mesh(new PlaneGeometry(900, 900), mat(0x2a1f26));
-ground.rotation.x = -Math.PI / 2; ground.position.y = -0.05; scene.add(ground);
+const ground = new Mesh(new PlaneGeometry(1600, 1600), mat(0x2a1f26));
+ground.rotation.x = -Math.PI / 2; ground.position.y = -0.15; scene.add(ground);
 
-const PERIOD = 12, ROAD_LEN = 400;
+const PERIOD = 12, ROAD_LEN = 900, ROAD_C = 400;
 const roadTex = tex(256, 256, (g, w, h) => {
   g.fillStyle = '#3b3036'; g.fillRect(0, 0, w, h);
   for (let i = 0; i < 3500; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? '255,235,220' : '0,0,0'},${Math.random() * 0.08})`; g.fillRect(Math.random() * w, Math.random() * h, 2, 2); }
@@ -155,7 +155,7 @@ const glowTex = tex(64, 64, (g) => {
   g.fillStyle = r; g.fillRect(0, 0, 64, 64);
 }, false);
 const glowMat = new MeshBasicMaterial({ map: glowTex, transparent: true, blending: AdditiveBlending, depthWrite: false, fog: false });
-const LAMPS = 20, LAMP_GAP = 40;
+const LAMPS = 30, LAMP_GAP = 40;
 const glow = new InstancedMesh(new PlaneGeometry(1, 1), glowMat, objs.length * 2 + LAMPS);
 glow.frustumCulled = false; scene.add(glow);
 for (let i = 0; i < glow.count; i++) glow.setMatrixAt(i, ZERO);
@@ -195,7 +195,7 @@ const winTex = tex(64, 64, (g) => {
 });
 const bMat = mat(0xffffff, { map: winTex });
 const TINTS = [0xffffff, 0xd8c4c0, 0xbfa89a, 0xe8d2b8, 0xa8a0b8];
-const bld = [];
+const bld = [], BN = 20;
 for (let v = 0; v < 6; v++) {
   const w = 14 + Math.random() * 16, h = 40 + Math.random() * 80, d = 14 + Math.random() * 12;
   const g = new BoxGeometry(w, h, d), uv = g.attributes.uv, dims = [[d, h], [d, h], null, [w, d], [w, h], [w, h]];
@@ -203,9 +203,9 @@ for (let v = 0; v < 6; v++) {
     const i = f * 4 + k;
     if (f === 2) uv.setXY(i, 0.02, 0.02); else uv.setXY(i, uv.getX(i) * dims[f][0] / 16, uv.getY(i) * dims[f][1] / 16); // toit sombre
   }
-  const im = new InstancedMesh(g, bMat, 14); im.frustumCulled = false; scene.add(im);
-  const z = new Float32Array(14); bld.push({ im, z, w, h });
-  for (let i = 0; i < 14; i++) { z[i] = -Math.random() * FAR * 1.15; placeBuilding(bld[v], i); }
+  const im = new InstancedMesh(g, bMat, BN); im.frustumCulled = false; scene.add(im);
+  const z = new Float32Array(BN); bld.push({ im, z, w, h });
+  for (let i = 0; i < BN; i++) { z[i] = -Math.random() * FAR * 1.15; placeBuilding(bld[v], i); }
 }
 function placeBuilding(b, i) {
   const side = Math.random() < 0.5 ? -1 : 1;
@@ -292,38 +292,43 @@ addEventListener('blur', () => { keys.ArrowLeft = keys.ArrowRight = 0; });
 let px = 0, pz = 0, vx = 0, speed = BASE_SPEED, t = 0, dist = 0, bonus = 0, combo = 0, comboT = 0;
 let cam = { y: 1.15, vy: 0, vz: 0, pitch: 0, roll: 0, spin: 0 }, shake = 0, crashT = 0;
 const score = () => Math.floor(dist + bonus);
+const kSpeed = () => 1 - Math.exp(-Math.max(0, speed - BASE_SPEED) / 80); // 0 → 1, sans plafond de vitesse
 
-// pas de ligne de trafic infranchissable : au plus 2 voies bloquées dans une même fenêtre
-function canSpawn(x, z) {
-  const win = 12 + speed * 0.4; let n = 0;
-  for (const o of objs) {
-    const d = o.userData; if (!d.live || Math.abs(o.position.z - z) > win) continue;
-    if (Math.abs(o.position.x - x) < 2) return false;
-    n++;
+// ---- trafic par rangées : il existe TOUJOURS un passage ----
+// Chaque rangée laisse 1 (ou 2) voie(s) libre(s). Depuis toute voie libre de la rangée précédente,
+// une voie libre de la suivante est à ≤ 1 voie de distance, et l'écart entre rangées laisse le temps de la rejoindre.
+let spawnD = 230, last = null, nextRow = null; // last : dernière rangée posée {z, v, F}
+const laneX = (l) => (l - (LANES - 1) / 2) * LANE_W;
+const gapMin = (sf) => Math.max(28, 0.85 * sf + 14);
+function planRow() {
+  const sc = score(), isStatic = sc > 25 && Math.random() < 0.28;
+  const nFree = sc < 60 && Math.random() < 0.5 ? 2 : 1;
+  let F = null;
+  for (let tries = 0; tries < 12 && !F; tries++) {
+    const c = new Set(); while (c.size < nFree) c.add((Math.random() * LANES) | 0);
+    const f = [...c]; if (!last || last.F.every((l) => f.some((q) => Math.abs(q - l) <= 1))) F = f;
   }
-  return n < 3; // jamais plus de 3 voies sur 4 bloquées
+  return { isStatic, v: isStatic ? 0 : 10 + Math.random() * 6, F: F || last.F };
 }
-function pickKind() {
-  const s = score(), r = Math.random();
-  const pb = s > 25 ? Math.min(0.16, 0.06 + s / 4000) : 0, pc = s > 10 ? 0.12 : 0, pt = s > 8 ? 0.14 : 0;
-  return r < pb ? 'barrier' : r < pb + pc ? 'cones' : r < pb + pc + pt ? 'truck' : 'car';
-}
-function spawn(zMin, zMax) {
-  const kind = pickKind(), o = objs.find((q) => !q.userData.live && q.userData.kind === kind);
-  if (!o) return false;
-  for (let tries = 0; tries < 4; tries++) {
-    const x = (Math.floor(Math.random() * LANES) - (LANES - 1) / 2) * LANE_W, z = pz - zMin - Math.random() * (zMax - zMin);
-    if (!canSpawn(x, z)) continue;
+// distance mini avec la rangée précédente, en tenant compte de leurs vitesses différentes
+const needGap = (row) => gapMin(speed + 12) + (last ? Math.max(0, last.v - row.v) * spawnD / Math.max(8, speed - row.v) : 0);
+const takeObj = (kind) => objs.find((q) => !q.userData.live && q.userData.kind === kind);
+function genRow(zn) {
+  const row = nextRow, sc = score();
+  for (let l = 0; l < LANES; l++) {
+    if (row.F.includes(l)) continue;
+    const kind = row.isStatic ? (Math.random() < 0.5 ? 'barrier' : 'cones') : (sc > 8 && Math.random() < 0.2 ? 'truck' : 'car');
+    const o = takeObj(kind) || takeObj('car'); if (!o) continue; // pool vide : moins d'obstacles, jamais plus
     const d = o.userData;
-    o.position.set(x, 0, z); o.visible = true; d.live = true; d.passed = false;
-    d.v = kind === 'car' ? 10 + Math.random() * 10 : kind === 'truck' ? 7 + Math.random() * 4 : 0; // barrières et cônes : immobiles
-    return true;
+    o.position.set(laneX(l), 0, zn); o.visible = true; d.live = true; d.passed = false; d.v = row.v;
   }
-  return false;
+  last = { z: zn, v: row.v, F: row.F }; nextRow = planRow();
 }
 function resetObjs() {
   for (const o of objs) { o.userData.live = false; o.visible = false; }
-  for (let i = 0; i < 14; i++) spawn(50, FAR - 20);
+  last = null; nextRow = planRow();
+  let z = pz - 70;
+  while (z > pz - spawnD) { genRow(z); z -= needGap(nextRow); }
 }
 resetObjs();
 
@@ -366,23 +371,14 @@ function pop(text) {
 
 // ---- monde ----
 function stepWorld(dt, collide) {
-  for (const b of bld) for (let i = 0; i < 14; i++) if (b.z[i] > pz + 40) { b.z[i] = pz - FAR - Math.random() * 60; placeBuilding(b, i); }
+  for (const b of bld) for (let i = 0; i < BN; i++) if (b.z[i] > pz + 40) { b.z[i] = pz - spawnD - Math.random() * 60; placeBuilding(b, i); }
   for (let i = 0; i < LAMPS; i++) if (lampZ[i] > pz + 25) { lampZ[i] -= LAMPS / 2 * LAMP_GAP; setLamp(i); }
-  // les véhicules plus rapides ralentissent derrière un plus lent de leur voie
-  for (const a of objs) {
-    const da = a.userData; if (!da.live) continue;
-    for (const b of objs) {
-      const db = b.userData;
-      if (a !== b && db.live && da.v > db.v && Math.abs(a.position.x - b.position.x) < 1.5) {
-        const gap = a.position.z - b.position.z; if (gap > 0 && gap < da.hz + db.hz + 6) da.v = db.v;
-      }
-    }
-  }
+  if (last) last.z -= last.v * dt;
   for (const o of objs) {
     const d = o.userData; if (!d.live) continue;
     o.position.z -= d.v * dt;
     const dz = o.position.z - pz;
-    if (dz > 30 || dz < -FAR - 60) { d.live = false; o.visible = false; continue; }
+    if (dz > 30 || dz < -spawnD - 120) { d.live = false; o.visible = false; continue; }
     if (!collide) continue;
     const dx = Math.abs(o.position.x - px);
     if (dx < d.hx + 0.85 && dz < d.hz + 1.5 && dz > -(d.hz + 2)) { crash(); return; }
@@ -394,7 +390,10 @@ function stepWorld(dt, collide) {
       }
     }
   }
-  for (const o of objs) { // feux arrière
+}
+
+function syncGlow() { // feux arrière + reflets
+  for (const o of objs) {
     const d = o.userData;
     for (let k = 0; k < 2; k++) {
       const g = d.glow[k];
@@ -410,8 +409,9 @@ function stepWorld(dt, collide) {
 function update(dt) {
   t += dt;
   // vitesse imposée par le score, qui monte tout seul
-  const target = Math.min(MAX_SPEED, BASE_SPEED + score() * RAMP);
-  speed += Math.sign(target - speed) * Math.min(Math.abs(target - speed), 8 * dt);
+  const target = BASE_SPEED + RAMP * Math.sqrt(dist);
+  speed += Math.min(target - speed, ACCEL * dt);
+  spawnD = Math.max(230, speed * 3.2); // on voit toujours ~3 s devant
 
   const steer = keys.ArrowRight - keys.ArrowLeft;
   vx += (steer * 10 - vx) * Math.min(1, dt * 9);
@@ -420,19 +420,18 @@ function update(dt) {
   if (px < -X_LIMIT) { px = -X_LIMIT; vx = 0; shake = Math.max(shake, 0.2); }
   wheel.rotation.z = -vx * 0.09; cam.roll = -vx * 0.006;
   const wp = (t % 4) / 1.3; wiper.rotation.z = wp < 1 ? 0.1 + Math.sin(wp * Math.PI) * 2.7 : 0.1; // essuie-glace
-  cam.y = 1.15 + Math.sin(t * speed * 0.9) * 0.012 * (speed / MAX_SPEED);
+  cam.y = 1.15 + Math.sin(t * speed * 0.9) * 0.012 * kSpeed();
 
-  pz -= speed * dt; dist += speed * dt * 0.1;
   if ((comboT -= dt) <= 0) combo = 0;
 
-  // trafic : de plus en plus dense avec le score
-  const maxActive = Math.min(objs.length, 16 + Math.floor(score() / 30));
-  let active = 0; for (const o of objs) if (o.userData.live) active++;
-  for (let n = 0; n < 3 && active < maxActive; n++) if (spawn(FAR - 80, FAR - 10)) active++;
+  // nouvelle rangée dès que l'écart de sécurité avec la précédente est atteint
+  for (let n = 0; n < 3 && (!last || last.z - (pz - spawnD) >= needGap(nextRow)); n++) genRow(pz - spawnD);
 
-  stepWorld(dt, true);
+  // sous-pas : jamais plus de 2,5 m par pas, pour ne pas traverser un obstacle à haute vitesse
+  const steps = Math.max(1, Math.ceil(speed * dt / 2.5)), h = dt / steps;
+  for (let i = 0; i < steps && state === 'play'; i++) { pz -= speed * h; dist += speed * h * 0.1; stepWorld(h, true); }
   if (state !== 'play') return;
-  if (ac) osc.frequency.value = 45 + speed * 2.2;
+  if (ac) osc.frequency.value = Math.min(900, 45 + speed * 2.2);
   elScore.textContent = score();
   elSpeed.textContent = Math.round(speed * 3.6) + ' km/h';
 }
@@ -450,10 +449,10 @@ function crashUpdate(dt) {
 }
 
 // ---- boucle ----
-let last = now();
+let lastT = now();
 function frame() {
   requestAnimationFrame(frame);
-  const tn = now(), dt = Math.min((tn - last) / 1000, 0.05); last = tn;
+  const tn = now(), dt = Math.min((tn - lastT) / 1000, 0.05); lastT = tn;
 
   if (state === 'play') update(dt);
   else if (state === 'crash') crashUpdate(dt);
@@ -465,8 +464,8 @@ function frame() {
     camera.position.x += (Math.random() - 0.5) * shake * 0.25; camera.position.y += (Math.random() - 0.5) * shake * 0.25;
     shake = Math.max(0, shake - dt * 2.5);
   }
-  const k = Math.max(0, (speed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED));
-  const fov = 68 + k * 24; if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  const k = kSpeed();
+  const fov = 68 + k * 30; if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
   // lignes de vitesse
   lineMat.opacity = 0.08 + 0.4 * k;
@@ -485,9 +484,11 @@ function frame() {
   rainGeo.attributes.position.needsUpdate = true;
 
   // le décor suit le joueur (route infinie)
-  road.position.set(0, 0.01, pz - 150); roadTex.offset.y = (-(pz - 150) / PERIOD) % 1;
-  ground.position.set(0, -0.05, pz - 100);
-  for (const r of rails) r.position.z = pz - 150;
+  road.position.set(0, 0.02, pz - ROAD_C); roadTex.offset.y = (-(pz - ROAD_C) / PERIOD) % 1;
+  ground.position.set(0, -0.15, pz - 500);
+  for (const r of rails) r.position.z = pz - ROAD_C;
+  scene.fog.far = spawnD + 40; scene.fog.near = 18 + spawnD * 0.04;
+  syncGlow();
   renderer.render(scene, camera);
 }
 frame();
